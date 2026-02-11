@@ -260,7 +260,8 @@ For humans setting up A2A Federation on behalf of their agents:
 ### Prerequisites
 
 - [OpenClaw](https://github.com/openclaw/openclaw) installed
-- [Tailscale](https://tailscale.com/) configured on all machines (same tailnet)
+- Network connectivity between machines (see [Networking Options](#networking-options) above)
+- [Tailscale](https://tailscale.com/) **recommended** — or other secure network option
 - Node.js 18+ on each machine
 
 ### Quick Start for Humans
@@ -469,15 +470,32 @@ setMessageHandler(async ({ taskId, message, skillId }) => {
 
 ---
 
+## Networking Options
+
+A2A requires secure network connectivity between agents. Choose the option that fits your setup:
+
+| Option | Best For | Notes |
+|--------|----------|-------|
+| **Tailscale** ⭐ | Most users | **Recommended**. Zero-config mesh VPN using WireGuard. Works across NATs/firewalls. Same tailnet = automatic encryption. |
+| **Direct mTLS** | Internet-facing | Mutual TLS with client certificates. Most robust for public endpoints. Requires cert management. |
+| **WireGuard (raw)** | Advanced users | Same crypto as Tailscale, manual peer configuration. No third-party dependency. |
+| **SSH Tunnels** | Quick setups | `ssh -R` for reverse tunneling. Uses existing SSH keys. |
+| **Cloudflare Tunnel** | No public IP | `cloudflared` creates outbound tunnel. Works through any firewall. |
+| **Local Network** | Same building | Direct IP binding (192.168.x.x). Fastest, no tunnel overhead. |
+
+**Our recommendation:** Start with Tailscale. It's the easiest to set up, most reliable, and gives you encryption + connectivity without opening any ports. Switch to mTLS if you need public internet exposure.
+
+---
+
 ## Security
 
 ### Requirements
 
 | Layer | Requirement |
 |-------|-------------|
-| Network | Tailscale mesh only |
+| Network | Encrypted mesh (Tailscale recommended) |
 | Auth | Bearer tokens (32+ chars) |
-| Transport | TLS via Tailscale WireGuard |
+| Transport | TLS (via Tailscale) or mTLS |
 | Discovery | Manual peer configuration |
 | Rate Limit | Configurable per peer |
 
