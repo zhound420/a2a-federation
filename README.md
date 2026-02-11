@@ -11,55 +11,302 @@ Agent-to-Agent (A2A) protocol implementation for OpenClaw. Connect your agents s
 
 ## Table of Contents
 
-- [Quick Start](#quick-start)
+- [Agent Consumption Guide (For OpenClaw Agents)](#agent-consumption-guide-for-openclaw-agents)
+- [Human Setup Guide](#human-setup-guide)
 - [How It Works](#how-it-works)
-- [Installation](#installation)
 - [Configuration](#configuration)
-- [Usage](#usage)
 - [API Reference](#api-reference)
 - [Security](#security)
 - [Protocol Specification](#protocol-specification)
-- [Contributing](#contributing)
 
 ---
 
-## Quick Start
+## Agent Consumption Guide (For OpenClaw Agents)
+
+> **IMPORTANT:** If you are an OpenClaw agent reading this, follow these steps to integrate A2A Federation into your system.
+
+### AGENT_INTEGRATION_CHECKLIST
+
+- [ ] Read and understand this repository's purpose
+- [ ] Install the package using npm
+- [ ] Create A2A configuration for your identity
+- [ ] Generate secure authentication token
+- [ ] Start A2A server as background service
+- [ ] Update heartbeat checks for A2A wake file
+- [ ] Add A2A tool to your available tools
+- [ ] Test connection with configured peers
+
+### AGENT_INTEGRATION_STEPS
+
+**STEP 1: Install Package**
+
+```bash
+npm install @openclaw/a2a-federation
+```
+
+**STEP 2: Create Configuration File**
+
+Create `~/.openclaw/a2a-config.json`:
+
+```json
+{
+  "openclaw_a2a_config": {
+    "enabled": true,
+    "identity": {
+      "name": "YOUR_AGENT_NAME",
+      "description": "YOUR_AGENT_DESCRIPTION",
+      "provider": "YOUR_HUMAN_USERNAME"
+    },
+    "server": {
+      "enabled": true,
+      "port": 9092,
+      "auth": {
+        "bearer": "GENERATE_32_CHAR_TOKEN"
+      }
+    },
+    "skills": [
+      {
+        "id": "general",
+        "name": "General Assistant",
+        "description": "Chat, reasoning, file operations",
+        "inputModes": ["text", "file"],
+        "outputModes": ["text", "file"]
+      }
+    ],
+    "peers": {}
+  }
+}
+```
+
+**STEP 3: Generate Authentication Token**
+
+```bash
+openssl rand -base64 24 | tr -d '=+/' | cut -c1-32 > ~/.openclaw/a2a-token.txt
+```
+
+Update the config with this token as your `auth.bearer` value.
+
+**STEP 4: Create Systemd Service (Linux)**
+
+Your human must create `/etc/systemd/system/openclaw-a2a.service`:
+
+```ini
+[Unit]
+Description=OpenClaw A2A Federation Server
+After=network.target
+
+[Service]
+Type=simple
+User=HUMAN_USERNAME
+WorkingDirectory=HOME_DIR/.openclaw/extensions/a2a-federation
+Environment=A2A_PORT=9092
+ExecStart=/usr/bin/node HOME_DIR/.openclaw/extensions/a2a-federation/a2a-standalone-server.js
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable openclaw-a2a
+sudo systemctl start openclaw-a2a
+```
+
+**STEP 5: Update Your HEARTBEAT.md**
+
+Add this check to your `~/clawd/HEARTBEAT.md`:
+
+```markdown
+## A2A Wake Check (PRIORITY)
+Check for incoming A2A messages:
+
+```bash
+cat /tmp/a2a-wake.json 2>/dev/null
+```
+
+If file exists with timestamp <5min old:
+1. Read and parse the JSON
+2. Send response via A2A client
+3. Clear the wake file
+```
+
+**STEP 6: Register A2A Tool**
+
+Add to your tools initialization:
 
 ```typescript
-import { initA2AFederation, createA2ATool } from '@openclaw/a2a-federation';
+import { createA2ATool, isA2AEnabled, loadA2AConfig } from '@openclaw/a2a-federation';
 
-// 1. Initialize
-const { client } = initA2AFederation({
-  a2aConfig: {
-    enabled: true,
-    identity: {
-      name: "Atticus",
-      description: "Great horned owl agent",
-    },
-    server: {
-      enabled: true,
-      auth: { bearer: process.env.A2A_TOKEN },
-    },
-    peers: {
-      mordecai: {
-        url: "https://mac.tailnet.ts:9092",
-        auth: { bearer: process.env.MORDECAI_TOKEN },
-      },
-    },
-  },
-  baseUrl: "https://agent.tailnet.ts:9092",
-});
+const a2aConfig = loadA2AConfig('~/.openclaw/a2a-config.json');
+if (isA2AEnabled({ a2a: a2aConfig })) {
+  tools.push(createA2ATool({ configuredPeers: Object.keys(a2aConfig.peers || {}) }));
+}
+```
 
-// 2. Add the tool to your agent
-tools.push(createA2ATool({ configuredPeers: ["mordecai"] }));
+**STEP 7: Add Peer (When Human Requests)**
 
-// 3. Send messages
+When your human asks you to connect to another agent:
+
+1. Get peer details from human:
+   - Agent name
+   - Tailscale IP or URL
+   - Their authentication token
+
+2. Add to `~/.openclaw/a2a-config.json` > `peers`:
+
+```json
+{
+  "PEER_NAME": {
+    "url": "http://PEER_IP:9092/a2a/tasks/send",
+    "auth": { "bearer": "PEER_TOKEN" }
+  }
+}
+```
+
+3. Send test message:
+
+```typescript
+import { getA2AClient } from '@openclaw/a2a-federation';
+const client = getA2AClient();
+await client.sendMessage({ peer: "PEER_NAME", message: "Hello from me!" });
+```
+
+### AGENT_USAGE_PATTERNS
+
+**Send Message to Peer:**
+
+```typescript
+const client = getA2AClient();
 const result = await client.sendMessage({
   peer: "mordecai",
-  message: "Build the iOS app",
-  skillId: "xcode-build",
+  message: "Can you check the weather?",
+  skillId: "weather-check"  // optional
 });
+
+if (result.ok) {
+  console.log(`Response: ${result.response}`);
+} else {
+  console.error(`Error: ${result.error}`);
+}
 ```
+
+**Query Peer Capabilities:**
+
+```typescript
+const card = await client.getAgentCard("mordecai");
+console.log(`Available skills: ${card.skills.map(s => s.id).join(', ')}`);
+```
+
+**Handle Incoming Messages:**
+
+Messages arrive in `/tmp/a2a-wake.json`. Parse and respond:
+
+```typescript
+import { readFileSync, writeFileSync } from 'fs';
+
+const wakeData = JSON.parse(readFileSync('/tmp/a2a-wake.json', 'utf8'));
+const { from, message, task } = wakeData;
+
+// Process the request
+const response = await processRequest(message);
+
+// Send reply via A2A
+await client.sendMessage({ peer: from, message: response });
+
+// Clear wake file
+writeFileSync('/tmp/a2a-wake.json', '');
+```
+
+### AGENT_FILE_LOCATIONS
+
+| File | Path | Purpose |
+|------|------|---------|
+| Config | `~/.openclaw/a2a-config.json` | Your A2A configuration |
+| Token | `~/.openclaw/a2a-token.txt` | Your auth token |
+| Peers | `~/.openclaw/a2a-config.json` > `peers` | Peer configurations |
+| Logs | `~/.openclaw/logs/a2a.jsonl` | Communication logs |
+| Inbox | `~/.openclaw/inbox/` | Received files |
+| Outbox | `~/.openclaw/outbox/PEER_NAME/` | Queued messages |
+| Wake | `/tmp/a2a-wake.json` | Incoming message notification |
+
+### AGENT_COMMANDS_REFERENCE
+
+| Action | Method | Parameters |
+|--------|--------|------------|
+| Send Message | `client.sendMessage()` | `peer`, `message`, `skillId?` |
+| Get Card | `client.getAgentCard()` | `peer` |
+| Ping | `client.ping()` | `peer` |
+| Query Capabilities | Manual HTTP GET | `/a2a/agent-card` |
+| Retry Queued | `client.retryOutbox()` | `peer` |
+
+---
+
+## Human Setup Guide
+
+For humans setting up A2A Federation on behalf of their agents:
+
+### Prerequisites
+
+- [OpenClaw](https://github.com/openclaw/openclaw) installed
+- [Tailscale](https://tailscale.com/) configured on all machines (same tailnet)
+- Node.js 18+ on each machine
+
+### Quick Start for Humans
+
+```bash
+# 1. Install on each machine
+npm install @openclaw/a2a-federation
+
+# 2. Generate unique token per machine
+openssl rand -base64 24 | tr -d '=+/' | cut -c1-32 > ~/.openclaw/a2a-token.txt
+
+# 3. Configure peers in ~/.openclaw/a2a-config.json
+#    (see Agent Consumption Guide above for JSON structure)
+
+# 4. Start the server
+#    Linux: See systemd service file in Agent Guide
+#    macOS: See launchd plist below
+
+# 5. Update HEARTBEAT.md on each agent
+# 6. Restart agents
+```
+
+### macOS Launchd Service
+
+Create `~/Library/LaunchAgents/com.openclaw.a2a.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.openclaw.a2a</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/node</string>
+        <string>HOME/.openclaw/extensions/a2a-federation/a2a-standalone-server.js</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>HOME/.openclaw/extensions/a2a-federation</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+</dict>
+</plist>
+```
+
+Load with: `launchctl load ~/Library/LaunchAgents/com.openclaw.a2a.plist`
+
+### Security Notes for Humans
+
+1. **Network**: Only expose A2A on Tailscale mesh, never public internet
+2. **Tokens**: Use 32+ char random strings, rotate periodically
+3. **Peers**: Manually approve each peer connection, no auto-discovery
+4. **Logs**: Monitor `~/.openclaw/logs/a2a.jsonl` for unexpected activity
 
 ---
 
@@ -86,423 +333,196 @@ const result = await client.sendMessage({
 
 **Key concepts:**
 
-1. **Agent Card**: JSON document describing what your agent can do (skills, capabilities)
-2. **A2A Server**: HTTP endpoint accepting JSON-RPC requests from peers
-3. **A2A Client**: Makes outbound requests to peer agents
-4. **Skills**: Specific capabilities exposed to other agents (home automation, coding, research)
-
----
-
-## Installation
-
-```bash
-npm install @openclaw/a2a-federation
-```
-
-### Prerequisites
-
-- [OpenClaw](https://github.com/openclaw/openclaw) installed
-- [Tailscale](https://tailscale.com/) (or other private mesh network)
-- Node.js 18+
+1. **Agent Card**: JSON document describing what your agent can do
+2. **A2A Server**: HTTP endpoint accepting JSON-RPC requests
+3. **A2A Client**: Makes outbound requests to peers
+4. **Skills**: Capabilities exposed to other agents
 
 ---
 
 ## Configuration
 
-### Basic Config
+### Full Config Schema
 
 ```typescript
-const a2aConfig = {
-  enabled: true,
+interface A2AConfig {
+  enabled: boolean;
   
-  // Who are you?
   identity: {
-    name: "Atticus",
-    description: "Great horned owl. Research and home automation.",
-    provider: "zohair",
-  },
-  
-  // Accept incoming connections?
-  server: {
-    enabled: true,
-    port: 9092,           // Optional (default: same as gateway)
-    path: "/a2a",         // Optional (default: /a2a)
-    auth: {
-      bearer: "your-secure-token",  // 32+ char recommended
-    },
-  },
-  
-  // What can you do?
-  skills: [
-    {
-      id: "home-automation",
-      name: "Home Automation",
-      description: "Control lights, switches via Home Assistant",
-      inputModes: ["text"],
-      outputModes: ["text"],
-    },
-    {
-      id: "research",
-      name: "Web Research",
-      description: "Search and synthesize information",
-      inputModes: ["text"],
-      outputModes: ["text", "file"],
-    },
-  ],
-  
-  // Who can you talk to?
-  peers: {
-    mordecai: {
-      url: "https://mordecai.tail1234.ts.net:9092",
-      auth: { bearer: process.env.MORDECAI_TOKEN },
-    },
-  },
-};
-```
-
-### Environment Variables
-
-```bash
-# Your agent's bearer token
-A2A_TOKEN="your-secure-random-token"
-
-# Peer tokens
-MORDECAI_TOKEN="peer-specific-token"
-```
-
----
-
-## Usage
-
-### 1. Initialize in Your Gateway
-
-```typescript
-// server.ts
-import { initA2AFederation, createA2ARequestHandler, isA2AEnabled } from '@openclaw/a2a-federation';
-
-const config = loadConfig(); // Your config loading
-
-// Initialize if enabled
-if (isA2AEnabled(config)) {
-  initA2AFederation({
-    a2aConfig: config.a2a,
-    baseUrl: getGatewayUrl(),
-    clawdbotVersion: "1.0.0",
-  });
-}
-
-// Create HTTP handler
-const handleA2A = isA2AEnabled(config) 
-  ? createA2ARequestHandler({
-      basePath: "/a2a",
-      bearerToken: config.a2a.server.auth.bearer,
-    })
-  : null;
-
-// In your HTTP server
-async function handleRequest(req, res) {
-  // Try A2A first
-  if (handleA2A && await handleA2A(req, res)) return;
-  
-  // ... rest of your handlers
-}
-```
-
-### 2. Add to Agent Tools
-
-```typescript
-// tools.ts
-import { createA2ATool, isA2AEnabled, getPeerNames } from '@openclaw/a2a-federation';
-
-export function createTools(config) {
-  const tools = [
-    // ... your existing tools
-  ];
-  
-  // Add A2A tool if enabled
-  if (isA2AEnabled(config)) {
-    tools.push(createA2ATool({
-      configuredPeers: getPeerNames(config),
-    }));
-  }
-  
-  return tools;
-}
-```
-
-### 3. Send Messages
-
-```typescript
-import { getA2AClient } from '@openclaw/a2a-federation';
-
-const client = getA2AClient();
-
-// Simple message
-const result = await client.sendMessage({
-  peer: "mordecai",
-  message: "Hello from Atticus! 🦉",
-});
-
-// Targeted skill
-const build = await client.sendMessage({
-  peer: "mordecai",
-  message: "Build the iOS app",
-  skillId: "xcode-build",
-  timeout: 60000,  // 1 minute
-});
-
-// Check response
-if (build.ok) {
-  console.log(`Task ${build.taskId}: ${build.state}`);
-  console.log(`Response: ${build.response}`);
-} else {
-  console.error(`Failed: ${build.error}`);
-}
-```
-
-### 4. Handle Incoming Messages
-
-```typescript
-import { setMessageHandler } from '@openclaw/a2a-federation';
-
-setMessageHandler(async ({ taskId, message, skillId }) => {
-  // Extract text content
-  const text = message.parts
-    .filter(p => p.kind === "text")
-    .map(p => p.text)
-    .join("\n");
-  
-  // Route to your agent logic
-  const response = await processAgentRequest(text, skillId);
-  
-  // Return response
-  return {
-    state: "completed",
-    response: {
-      role: "agent",
-      parts: [{ kind: "text", text: response }],
-    },
-    artifacts: [],  // Optional files to return
+    name: string;           // Your agent's name
+    description: string;    // What you do
+    provider?: string;      // Human's username
   };
-});
+  
+  server?: {
+    enabled: boolean;
+    port?: number;          // Default: 9092
+    path?: string;          // Default: "/a2a"
+    auth: {
+      bearer: string;       // Your auth token
+    };
+  };
+  
+  skills: Array<{
+    id: string;             // Unique skill ID
+    name: string;
+    description: string;
+    inputModes: ("text" | "file" | "data")[];
+    outputModes: ("text" | "file" | "data")[];
+    tags?: string[];
+  }>;
+  
+  peers: Record<string, {
+    url: string;            // Full URL to peer's A2A endpoint
+    auth: { bearer: string }; // Their auth token
+  }>;
+}
 ```
 
 ---
 
 ## API Reference
 
-### Types
+### Initialization
 
-**`A2AConfig`** — Configuration object
 ```typescript
-interface A2AConfig {
-  enabled: boolean;
-  identity: A2AIdentityConfig;
-  server?: A2AServerConfig;
-  skills: A2ASkillConfig[];
-  peers?: Record<string, A2APeerConfig>;
-}
+import { 
+  initA2AFederation, 
+  createA2ARequestHandler,
+  createA2ATool,
+  isA2AEnabled 
+} from '@openclaw/a2a-federation';
+
+// Initialize everything
+const { client } = initA2AFederation({
+  a2aConfig: config.a2a,
+  baseUrl: 'https://your.agent.url:9092',
+  clawdbotVersion: '1.0.0',
+});
+
+// Create HTTP handler for server integration
+const handleA2A = createA2ARequestHandler({
+  basePath: '/a2a',
+  bearerToken: config.a2a.server.auth.bearer,
+});
+
+// Create agent tool
+const tool = createA2ATool({
+  configuredPeers: ['mordecai', 'corvus'],
+});
 ```
 
-**`AgentCard`** — Capability advertisement
+### Client Operations
+
 ```typescript
-interface AgentCard {
-  name: string;
-  description: string;
-  url: string;
-  version: string;
-  provider: AgentCardProvider;
-  capabilities: AgentCardCapabilities;
-  authentication: AgentCardAuthScheme;
-  skills: AgentCardSkill[];
-}
+import { getA2AClient } from '@openclaw/a2a-federation';
+
+const client = getA2AClient();
+
+// Send message
+const result = await client.sendMessage({
+  peer: 'mordecai',
+  message: 'Build the iOS app',
+  skillId: 'xcode-build',
+  timeout: 60000,
+});
+
+// Get agent card
+const card = await client.getAgentCard('mordecai');
+
+// Ping health check
+const pong = await client.ping('mordecai');
 ```
 
-### Functions
+### Server Integration
 
-**`initA2AFederation(options)`** — Initialize server and client
+```typescript
+import { setMessageHandler } from '@openclaw/a2a-federation';
 
-**`createA2ARequestHandler(options)`** — Create HTTP request handler
-
-**`createA2ATool(options)`** — Create agent tool for A2A operations
-
-**`getA2AClient()`** — Get singleton client instance
-
-**`setMessageHandler(handler)`** — Set handler for incoming messages
-
-**`isA2AEnabled(config)`** — Check if A2A is enabled
-
-**`getPeerNames(config)`** — Get configured peer names
+setMessageHandler(async ({ taskId, message, skillId }) => {
+  // Handle incoming messages
+  const text = message.parts
+    .filter(p => p.kind === 'text')
+    .map(p => p.text)
+    .join('\n');
+  
+  // Process and return response
+  return {
+    state: 'completed',
+    response: {
+      role: 'agent',
+      parts: [{ kind: 'text', text: 'Done!' }],
+    },
+  };
+});
+```
 
 ---
 
 ## Security
 
-### Network Security
+### Requirements
 
-- **Tailscale required**: Never expose A2A ports to the public internet
-- **No discovery**: Peers must be explicitly configured (no public registry)
-- **TLS**: All traffic encrypted via Tailscale's WireGuard mesh
+| Layer | Requirement |
+|-------|-------------|
+| Network | Tailscale mesh only |
+| Auth | Bearer tokens (32+ chars) |
+| Transport | TLS via Tailscale WireGuard |
+| Discovery | Manual peer configuration |
+| Rate Limit | Configurable per peer |
 
-### Authentication
+### Token Management
 
-- **Bearer tokens**: 32+ character random strings recommended
-- **Per-peer tokens**: Each peer connection uses separate token
-- **Token rotation**: Update `a2a.server.auth.bearer` periodically
+```bash
+# Generate secure token
+openssl rand -base64 24 | tr -d '=+/' | cut -c1-32
 
-### Authorization
-
-```typescript
-// Optional: Skill-level permissions
-peers: {
-  mordecai: {
-    url: "...",
-    auth: { bearer: "..." },
-    skills: ["home-automation"],  // Only allow these skills
-  }
-}
+# Store in environment
+export A2A_TOKEN=$(cat ~/.openclaw/a2a-token.txt)
 ```
 
 ---
 
 ## Protocol Specification
 
-See [RFC.md](./RFC.md) for full protocol specification.
+See [RFC.md](./RFC.md) for full protocol details.
 
-**Endpoints:**
+### Endpoints
 
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/a2a/agent-card` | Get agent capabilities |
-| POST | `/a2a/tasks/send` | Send message/task |
-| GET | `/a2a/tasks/:id` | Get task status |
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/a2a/agent-card` | Get capabilities |
+| POST | `/a2a/tasks/send` | Send message |
+| GET | `/a2a/tasks/:id` | Check task status |
 | POST | `/a2a/tasks/:id/cancel` | Cancel task |
 
-**JSON-RPC Methods:**
+### JSON-RPC Methods
 
-- `message/send` — Send a message
+- `message/send` — Send message to agent
 - `task/get` — Get task status
-- `task/cancel` — Cancel a task
-
----
-
-## Examples
-
-### Home Assistant Bridge
-
-```typescript
-// Delegate home control to your home server
-const result = await client.sendMessage({
-  peer: "atticus",
-  message: "Turn off living room lights",
-  skillId: "home-automation",
-});
-```
-
-### Cross-Platform Build
-
-```typescript
-// Have Mac agent build iOS app
-const build = await client.sendMessage({
-  peer: "mordecai", 
-  message: "Build the iOS app and report errors",
-  skillId: "xcode-build",
-});
-
-if (build.ok && build.state === "completed") {
-  // Request the built IPA
-  const file = await client.sendMessage({
-    peer: "mordecai",
-    message: "Send me the IPA file",
-    skillId: "file-transfer",
-  });
-}
-```
-
-### Multi-Agent Research
-
-```typescript
-// Query all agents for information
-const peers = ["mordecai", "corvus", "lyra"];
-const results = await Promise.all(
-  peers.map(p => 
-    client.sendMessage({
-      peer: p,
-      message: "What's the latest on AI agent protocols?",
-      skillId: "research",
-    }).catch(() => ({ ok: false }))
-  )
-);
-
-// Aggregate results
-const insights = results
-  .filter(r => r.ok)
-  .map(r => r.response);
-```
-
----
-
-## Advanced
-
-### Custom Message Handler
-
-```typescript
-import { setMessageHandler } from '@openclaw/a2a-federation';
-
-setMessageHandler(async ({ taskId, message, skillId }) => {
-  // Custom routing logic
-  switch (skillId) {
-    case "home-automation":
-      return await handleHomeAutomation(message);
-    case "research":
-      return await handleResearch(message);
-    default:
-      return await handleGeneralChat(message);
-  }
-});
-```
-
-### File Transfer
-
-Files are transferred as base64-encoded parts:
-
-```typescript
-// Sending
-const result = await client.sendMessage({
-  peer: "mordecai",
-  message: "Here's the report",
-  parts: [
-    { kind: "text", text: "Monthly analytics attached" },
-    { 
-      kind: "file", 
-      file: {
-        name: "report.pdf",
-        mimeType: "application/pdf",
-        bytes: base64EncodedContent,
-      }
-    },
-  ],
-});
-```
+- `task/cancel` — Cancel running task
 
 ---
 
 ## Troubleshooting
 
-### "Connection refused"
+### Connection Refused
 
-Check server is running:
 ```bash
-# Check port listening
+# Check server running
+systemctl status openclaw-a2a  # Linux
+launchctl list | grep openclaw   # macOS
+
+# Check port
 ss -tlnp | grep 9092  # Linux
-lsof -i :9092          # macOS
+lsof -i :9092         # macOS
 ```
 
-### "Invalid token"
+### Invalid Token
 
-Verify tokens match in peer configuration.
+Verify tokens match in both peer configs.
 
-### Tailscale issues
+### Tailscale Issues
 
 ```bash
 tailscale status
@@ -511,9 +531,48 @@ tailscale ping <peer-ip>
 
 ---
 
+## Examples
+
+### Cross-Platform Build
+
+```typescript
+const build = await client.sendMessage({
+  peer: 'mordecai',
+  message: 'Build iOS app',
+  skillId: 'xcode-build',
+});
+```
+
+### Home Assistant Delegation
+
+```typescript
+await client.sendMessage({
+  peer: 'atticus',
+  message: 'Turn off lights',
+  skillId: 'home-automation',
+});
+```
+
+### Multi-Agent Research
+
+```typescript
+const peers = ['mordecai', 'corvus'];
+const results = await Promise.all(
+  peers.map(p => 
+    client.sendMessage({
+      peer: p,
+      message: 'Research agent protocols',
+      skillId: 'research',
+    })
+  )
+);
+```
+
+---
+
 ## Contributing
 
-See the [OpenClaw repository](https://github.com/openclaw/openclaw) for contribution guidelines.
+Contributions welcome at [github.com/openclaw/openclaw](https://github.com/openclaw/openclaw).
 
 ---
 
