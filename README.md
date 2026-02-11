@@ -7,6 +7,16 @@ Agent-to-Agent (A2A) protocol implementation for OpenClaw. Connect your agents s
 
 > **Example use case:** Your Linux agent (Atticus) can ask your macOS agent (Mordecai) to run Xcode builds. Your laptop agent can ask your home server to dim the lights. Agents become a team.
 
+## About A2A Protocol
+
+This implementation is based on the **[Agent2Agent (A2A) Protocol](https://github.com/a2aproject/A2A)**—an open standard created by **Google** and now maintained under the **Linux Foundation**.
+
+- 📋 [Official A2A Protocol Spec](https://github.com/a2aproject/A2A)
+- 📢 [Google's Announcement](https://developers.googleblog.com/en/a2a-a-new-era-of-agent-interoperability/) (April 2025)
+- 🏛️ [Linux Foundation Project](https://www.linuxfoundation.org/press/linux-foundation-launches-the-agent2agent-protocol-project) (June 2025)
+
+OpenClaw A2A Federation provides a production-ready implementation of this protocol, adding OpenClaw-specific integrations like the `a2a` tool and Tailscale networking defaults.
+
 ---
 
 ## Table of Contents
@@ -570,11 +580,15 @@ const results = await Promise.all(
 
 ---
 
+## Acknowledgments
+
+- **A2A Protocol** — Created by Google, now maintained under Linux Foundation
+- [Official A2A Repository](https://github.com/a2aproject/A2A)
+- [Google Cloud A2A Documentation](https://cloud.google.com/agent2agent)
+
 ## Contributing
 
 Contributions welcome at [github.com/openclaw/openclaw](https://github.com/openclaw/openclaw).
-
----
 
 ## License
 

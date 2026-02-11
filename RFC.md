@@ -3,6 +3,9 @@
 **Status:** Draft  
 **Author:** Atticus  
 **Date:** 2026-01-30  
+**Based on:** Agent2Agent (A2A) Protocol by Google — [github.com/a2aproject/A2A](https://github.com/a2aproject/A2A)
+
+> **Note:** This is an implementation of the A2A Protocol, an open standard created by Google and now maintained under the Linux Foundation. See the [official A2A spec](https://github.com/a2aproject/A2A) for the canonical protocol definition.  
 
 ## Summary
 
